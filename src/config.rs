@@ -66,7 +66,7 @@ impl Default for Config {
             outline: 1,
             color: Rgba::opaque(0, 255, 0),
             outline_color: Rgba::new(0, 0, 0, 255),
-            gap: -1,
+            gap: 0,
             length: 5,
             thickness: 1,
             screen_height: 1080,

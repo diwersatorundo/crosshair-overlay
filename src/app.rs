@@ -6,8 +6,8 @@ use crosshair_core::geometry::{build_scene, Shape as CrosshairShape};
 use crosshair_core::sharecode;
 use eframe::egui::{
     self, color_picker, vec2, Align, Align2, Button, Color32, ComboBox, CornerRadius, DragValue,
-    FontId, Frame, Layout, Margin, Panel, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    TextEdit, TextStyle, Ui, ViewportCommand,
+    FontData, FontFamily, FontId, Frame, Layout, Margin, Panel, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, TextEdit, TextStyle, Ui, ViewportCommand,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ const DIM: Color32 = Color32::from_rgb(110, 110, 110);
 const ACCENT: Color32 = Color32::from_rgb(240, 240, 240);
 const ACCENT_DARK: Color32 = Color32::from_rgb(38, 38, 38);
 const ERROR: Color32 = Color32::from_rgb(235, 235, 235);
-const PREVIEW_BG: Color32 = Color32::from_rgb(17, 17, 17);
+const PREVIEW_BG: Color32 = Color32::from_rgb(128, 128, 128);
 
 const STYLE_NAMES: [&str; 10] = [
     "Крест (динамический)",
@@ -70,10 +70,10 @@ impl Tab {
         }
     }
 
-    fn subtitle(self) -> &'static str {
+    fn subtitle(self) -> Option<&'static str> {
         match self {
-            Tab::Settings => "Прицел, поведение оверлея и share code",
-            Tab::About => "Версия, ограничения и файлы",
+            Tab::Settings => None,
+            Tab::About => Some("Версия, ограничения и файлы"),
         }
     }
 }
@@ -107,6 +107,7 @@ pub struct CrosshairApp {
     autostart_error: Option<String>,
     tray: Option<TrayIcon>,
     quitting: bool,
+    chrome_applied: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -178,40 +179,14 @@ fn create_tray(ctx: &egui::Context) -> Option<TrayIcon> {
     }
 }
 
+const APP_ICON_SIZE: u32 = 64;
+const APP_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
+
 pub fn app_icon() -> egui::IconData {
-    let size = 64usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    let center = (size as f32 - 1.0) * 0.5;
-    let arm = |dx: f32, dy: f32, half_width: f32, gap: f32, length: f32| {
-        (dx <= half_width && dy >= gap && dy <= length)
-            || (dy <= half_width && dx >= gap && dx <= length)
-    };
-    for y in 0..size {
-        for x in 0..size {
-            let dx = (x as f32 - center).abs();
-            let dy = (y as f32 - center).abs();
-            let dot_outer = dx * dx + dy * dy <= 8.0 * 8.0;
-            let dot_inner = dx * dx + dy * dy <= 5.5 * 5.5;
-            let outer = arm(dx, dy, 4.2, 5.0, 26.0) || dot_outer;
-            let inner = arm(dx, dy, 2.2, 7.5, 24.0) || dot_inner;
-            let index = (y * size + x) * 4;
-            if inner {
-                rgba[index] = 232;
-                rgba[index + 1] = 154;
-                rgba[index + 2] = 65;
-                rgba[index + 3] = 255;
-            } else if outer {
-                rgba[index] = 9;
-                rgba[index + 1] = 10;
-                rgba[index + 2] = 12;
-                rgba[index + 3] = 255;
-            }
-        }
-    }
     egui::IconData {
-        rgba,
-        width: size as u32,
-        height: size as u32,
+        rgba: APP_ICON_RGBA.to_vec(),
+        width: APP_ICON_SIZE,
+        height: APP_ICON_SIZE,
     }
 }
 
@@ -222,6 +197,7 @@ impl CrosshairApp {
         config: Config,
         load_warning: Option<String>,
     ) -> Self {
+        install_fonts(&cc.egui_ctx);
         configure_theme(&cc.egui_ctx);
         let seen_version = shared.snapshot().version;
         let notice = load_warning.map(|warning| {
@@ -249,6 +225,7 @@ impl CrosshairApp {
             autostart_error,
             tray,
             quitting: false,
+            chrome_applied: false,
         }
     }
 
@@ -344,8 +321,7 @@ impl CrosshairApp {
         ui.set_width(ui.available_width());
         ui.label(
             RichText::new("Crosshair Overlay")
-                .size(14.5)
-                .strong()
+                .font(medium_font(14.5))
                 .color(TEXT),
         );
         ui.add_space(3.0);
@@ -354,7 +330,6 @@ impl CrosshairApp {
                 .size(11.5)
                 .color(DIM),
         );
-        ui.label(RichText::new("Вайб-код проект").size(11.5).color(DIM));
         ui.add_space(24.0);
 
         for tab in [Tab::Settings, Tab::About] {
@@ -399,12 +374,13 @@ impl CrosshairApp {
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new(self.tab.title())
-                        .size(25.0)
-                        .strong()
+                        .font(medium_font(25.0))
                         .color(TEXT),
                 );
-                ui.add_space(2.0);
-                ui.label(RichText::new(self.tab.subtitle()).size(12.5).color(MUTED));
+                if let Some(subtitle) = self.tab.subtitle() {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(subtitle).size(12.5).color(MUTED));
+                }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.checkbox(
@@ -530,7 +506,7 @@ impl CrosshairApp {
             egui::pos2(rect.right() - 12.0, rect.top() + 10.0),
             Align2::RIGHT_TOP,
             format!("×{zoom:.2}"),
-            FontId::monospace(10.0),
+            FontId::proportional(10.0),
             Color32::from_rgba_unmultiplied(255, 255, 255, 105),
         );
         painter.rect_stroke(
@@ -630,13 +606,19 @@ impl CrosshairApp {
             ui,
             "Зазор",
             Some(
-                "Расстояние от центра до начала лучей. Полный диапазон задаётся через share code.",
+                "Расстояние от центра до начала лучей. Отрицательные значения из старых кодов приводятся к нулю.",
             ),
         );
-        ui.add_sized(
-            [ui.available_width(), 24.0],
-            egui::Slider::new(&mut self.cfg.gap, -30..=30).suffix(" px"),
-        );
+        let mut gap = self.cfg.gap.max(0);
+        if ui
+            .add_sized(
+                [ui.available_width(), 24.0],
+                egui::Slider::new(&mut gap, 0..=30).suffix(" px"),
+            )
+            .changed()
+        {
+            self.cfg.gap = gap;
+        }
         ui.add_space(10.0);
 
         ui.columns(2, |columns| {
@@ -752,7 +734,7 @@ impl CrosshairApp {
     }
 
     fn share_controls(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        section_heading(ui, "SHARE CODE");
+        section_heading(ui, "КОД ПРИЦЕЛА");
         let mut code = sharecode::encode_cs2(&self.cfg);
         field_label(ui, "Код текущего прицела", None);
         ui.add(
@@ -951,19 +933,6 @@ impl CrosshairApp {
         );
 
         section_divider(ui);
-        section_heading(ui, "ВАЙБ-КОД ПРОЕКТ");
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Проект написан в формате вайб-кодинга: большая часть кода и документации создана с помощью ИИ и затем проверена вручную.",
-                )
-                .size(12.5)
-                .color(MUTED),
-            )
-            .wrap(),
-        );
-
-        section_divider(ui);
         section_heading(ui, "ИСПОЛЬЗОВАНИЕ");
         for text in [
             "Запустите игру в оконном или безрамочном режиме.",
@@ -1003,7 +972,6 @@ impl CrosshairApp {
             egui::Label::new(
                 RichText::new(config::config_path().display().to_string())
                     .size(11.0)
-                    .monospace()
                     .color(MUTED),
             )
             .wrap(),
@@ -1014,7 +982,6 @@ impl CrosshairApp {
             egui::Label::new(
                 RichText::new(logging::log_path().display().to_string())
                     .size(11.0)
-                    .monospace()
                     .color(MUTED),
             )
             .wrap(),
@@ -1044,7 +1011,11 @@ impl eframe::App for CrosshairApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if !self.chrome_applied {
+            apply_window_chrome(frame);
+            self.chrome_applied = true;
+        }
         let snapshot = self.sync();
         let before = self.cfg.clone();
         let ctx = ui.ctx().clone();
@@ -1080,6 +1051,80 @@ impl eframe::App for CrosshairApp {
 impl Drop for CrosshairApp {
     fn drop(&mut self) {
         self.force_save();
+    }
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "roboto".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/Roboto-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "roboto-medium".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/Roboto-Medium.ttf"
+        ))),
+    );
+
+    fonts
+        .families
+        .get_mut(&FontFamily::Proportional)
+        .expect("proportional font family")
+        .insert(0, "roboto".to_owned());
+    fonts
+        .families
+        .get_mut(&FontFamily::Monospace)
+        .expect("monospace font family")
+        .push("roboto".to_owned());
+    fonts.families.insert(
+        FontFamily::Name("Roboto Medium".into()),
+        vec!["roboto-medium".to_owned(), "roboto".to_owned()],
+    );
+
+    ctx.set_fonts(fonts);
+}
+
+fn medium_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("Roboto Medium".into()))
+}
+
+fn apply_window_chrome(frame: &eframe::Frame) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
+    };
+
+    let Ok(handle) = frame.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut _);
+
+    let background = 0x000a_0a0a_u32;
+    let text = 0x00ed_eded_u32;
+    let dark = 1u32;
+
+    unsafe {
+        set_dwm_value(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
+        set_dwm_value(hwnd, DWMWA_BORDER_COLOR, &background);
+        set_dwm_value(hwnd, DWMWA_CAPTION_COLOR, &background);
+        set_dwm_value(hwnd, DWMWA_TEXT_COLOR, &text);
+    }
+
+    unsafe fn set_dwm_value(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &u32) {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            attribute,
+            value as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 }
 
@@ -1142,7 +1187,7 @@ fn configure_theme(ctx: &egui::Context) {
             style.animation_time = 0.1;
             style
                 .text_styles
-                .insert(TextStyle::Heading, FontId::proportional(24.0));
+                .insert(TextStyle::Heading, medium_font(24.0));
             style
                 .text_styles
                 .insert(TextStyle::Body, FontId::proportional(13.5));
@@ -1174,7 +1219,7 @@ fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
         egui::pos2(rect.left() + 12.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(13.5),
+        medium_font(13.5),
         if selected || hovered { TEXT } else { MUTED },
     );
     if hovered {
@@ -1184,7 +1229,7 @@ fn nav_item(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
 }
 
 fn status_plain(ui: &mut Ui, snapshot: &Snapshot, enabled: bool) {
-    ui.label(RichText::new("СТАТУС").size(10.0).strong().color(DIM));
+    ui.label(RichText::new("СТАТУС").font(medium_font(10.0)).color(DIM));
     ui.add_space(3.0);
     let (label, color) = if snapshot.overlay_error.is_some() {
         ("Ошибка оверлея", ERROR)
@@ -1195,13 +1240,13 @@ fn status_plain(ui: &mut Ui, snapshot: &Snapshot, enabled: bool) {
     } else {
         ("Прицел выключен", MUTED)
     };
-    ui.label(RichText::new(label).size(12.5).strong().color(color));
+    ui.label(RichText::new(label).font(medium_font(12.5)).color(color));
     ui.add_space(2.0);
     ui.label(RichText::new("Ctrl+Alt+X — вкл/выкл").size(10.5).color(DIM));
 }
 
 fn section_heading(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(10.5).strong().color(DIM));
+    ui.label(RichText::new(text).font(medium_font(10.5)).color(DIM));
     ui.add_space(7.0);
 }
 
@@ -1237,7 +1282,7 @@ fn bullet(ui: &mut Ui, text: &str) {
 
 fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(
-        Button::new(RichText::new(text).size(12.5).color(BG))
+        Button::new(RichText::new(text).font(medium_font(12.5)).color(BG))
             .fill(ACCENT)
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(5)),
@@ -1247,7 +1292,7 @@ fn primary_button(ui: &mut Ui, text: &str) -> egui::Response {
 fn primary_button_sized(ui: &mut Ui, text: &str, height: f32) -> egui::Response {
     ui.add_sized(
         [ui.available_width(), height],
-        Button::new(RichText::new(text).size(13.5).color(BG))
+        Button::new(RichText::new(text).font(medium_font(13.5)).color(BG))
             .fill(ACCENT)
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(5)),
@@ -1282,12 +1327,7 @@ fn color_field(ui: &mut Ui, label: &str, value: &mut Rgba) {
         {
             *value = from_color32(color);
         }
-        ui.label(
-            RichText::new(hex_color(*value))
-                .size(11.5)
-                .monospace()
-                .color(MUTED),
-        );
+        ui.label(RichText::new(hex_color(*value)).size(11.5).color(MUTED));
     });
 }
 

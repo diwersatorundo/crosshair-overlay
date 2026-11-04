@@ -85,6 +85,30 @@ fn diagonal_rect(dir: Point, perp: Point, near: f32, far: f32, half_width: f32) 
     ]
 }
 
+fn poly_bounds(poly: &[Point]) -> (f32, f32, f32, f32) {
+    poly.iter().fold(
+        (
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ),
+        |(min_x, max_x, min_y, max_y), p| {
+            (
+                min_x.min(p.x),
+                max_x.max(p.x),
+                min_y.min(p.y),
+                max_y.max(p.y),
+            )
+        },
+    )
+}
+
+fn expand_poly_rect(poly: &[Point], by: f32) -> Vec<Point> {
+    let (min_x, max_x, min_y, max_y) = poly_bounds(poly);
+    expand_rect(min_x, min_y, max_x, max_y, by)
+}
+
 fn scaled(cfg: &Config, screen_height: f32, zoom: f32) -> f32 {
     if !screen_height.is_finite() || screen_height <= 0.0 {
         return 1.0;
@@ -113,8 +137,8 @@ pub fn build_scene(cfg: &Config, screen_height: f32, zoom: f32) -> Scene {
         (scale.max(1.0)).round()
     };
     let thickness = ((cfg.thickness as f32 * scale).round()).max(1.0);
-    let gap = (cfg.gap as f32 * scale).round();
-    let length = (cfg.length as f32 * scale).round();
+    let gap = ((cfg.gap.max(0) as f32) * scale).round();
+    let length = ((cfg.length as f32) * scale).round().max(0.0);
     let half = thickness * 0.5;
 
     let dot_enabled = cfg.center_dot || cfg.style == 6;
@@ -122,49 +146,48 @@ pub fn build_scene(cfg: &Config, screen_height: f32, zoom: f32) -> Scene {
 
     match cfg.style {
         1 | 3 => {
-            let radius = (gap.max(0.0) + length).max(1.0);
-            if outline_width > 0.0 {
-                scene.push_ring(radius, thickness + outline_width * 2.0, cfg.outline_color);
+            if show_arms {
+                let radius = (gap + length).max(0.5);
+                match cfg.outline {
+                    0 => {}
+                    1 => {
+                        scene.push_ring(radius, thickness + outline_width * 2.0, cfg.outline_color)
+                    }
+                    _ => scene.push_ring(
+                        radius + thickness * 0.5 + outline_width * 0.5,
+                        outline_width,
+                        cfg.outline_color,
+                    ),
+                }
+                scene.push_ring(radius, thickness, cfg.color);
             }
-            scene.push_ring(radius, thickness, cfg.color);
         }
         7 | 9 => {
             if show_arms {
+                let k = std::f32::consts::FRAC_1_SQRT_2;
                 let directions = [
-                    (
-                        Point::new(0.707_106_8, 0.707_106_8),
-                        Point::new(-0.707_106_8, 0.707_106_8),
-                    ),
-                    (
-                        Point::new(0.707_106_8, -0.707_106_8),
-                        Point::new(0.707_106_8, 0.707_106_8),
-                    ),
-                    (
-                        Point::new(-0.707_106_8, -0.707_106_8),
-                        Point::new(0.707_106_8, -0.707_106_8),
-                    ),
-                    (
-                        Point::new(-0.707_106_8, 0.707_106_8),
-                        Point::new(-0.707_106_8, -0.707_106_8),
-                    ),
+                    (Point::new(k, k), Point::new(-k, k)),
+                    (Point::new(k, -k), Point::new(k, k)),
+                    (Point::new(-k, -k), Point::new(k, -k)),
+                    (Point::new(-k, k), Point::new(-k, -k)),
                 ];
-                let near = gap.max(0.0);
+                let near = gap;
                 let far = near + length;
                 let mut fills = Vec::with_capacity(4);
                 let mut outlines = Vec::with_capacity(4);
                 for (dir, perp) in directions {
                     fills.push(diagonal_rect(dir, perp, near, far, half));
                     if outline_width > 0.0 {
-                        let (near_out, far_out) = if cfg.outline == 2 {
-                            (near + (far - near) * 0.5, far)
+                        let near_out = if cfg.outline == 2 {
+                            near + (far - near) * 0.5
                         } else {
-                            (near - outline_width, far)
+                            near - outline_width
                         };
                         outlines.push(diagonal_rect(
                             dir,
                             perp,
                             near_out,
-                            far_out + outline_width,
+                            far + outline_width,
                             half + outline_width,
                         ));
                     }
@@ -175,28 +198,39 @@ pub fn build_scene(cfg: &Config, screen_height: f32, zoom: f32) -> Scene {
         }
         8 => {
             if show_arms {
-                let half_len = (gap.max(0.0) + length).max(1.0);
-                let t = thickness.min(half_len * 2.0);
-                let inner = (half_len - t).max(0.0);
+                let outer = (gap + length).max(0.5);
+                let t = thickness.min(outer * 2.0);
+                let inner = (outer - t).max(0.0);
                 let panels = vec![
-                    rect(-half_len, -half_len, half_len, -inner),
-                    rect(-half_len, inner, half_len, half_len),
-                    rect(-half_len, -inner, -inner, inner),
-                    rect(inner, -inner, half_len, inner),
+                    rect(-outer, -outer, outer, -inner),
+                    rect(-outer, inner, outer, outer),
+                    rect(-outer, -inner, -inner, inner),
+                    rect(inner, -inner, outer, inner),
                 ];
                 if outline_width > 0.0 {
-                    let outlines: Vec<Vec<Point>> = panels
-                        .iter()
-                        .map(|poly| {
-                            let xs: Vec<f32> = poly.iter().map(|p| p.x).collect();
-                            let ys: Vec<f32> = poly.iter().map(|p| p.y).collect();
-                            let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
-                            let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                            let min_y = ys.iter().copied().fold(f32::INFINITY, f32::min);
-                            let max_y = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                            expand_rect(min_x, min_y, max_x, max_y, outline_width)
-                        })
-                        .collect();
+                    let outlines: Vec<Vec<Point>> = if cfg.outline == 2 {
+                        vec![
+                            rect(
+                                -outer - outline_width,
+                                -outer - outline_width,
+                                outer + outline_width,
+                                -outer,
+                            ),
+                            rect(
+                                -outer - outline_width,
+                                outer,
+                                outer + outline_width,
+                                outer + outline_width,
+                            ),
+                            rect(-outer - outline_width, -outer, -outer, outer),
+                            rect(outer, -outer, outer + outline_width, outer),
+                        ]
+                    } else {
+                        panels
+                            .iter()
+                            .map(|poly| expand_poly_rect(poly, outline_width))
+                            .collect()
+                    };
                     scene.push_fill(outlines, cfg.outline_color);
                 }
                 scene.push_fill(panels, cfg.color);
@@ -219,29 +253,39 @@ pub fn build_scene(cfg: &Config, screen_height: f32, zoom: f32) -> Scene {
                         };
                         fills.push(rect(x0, y0, x1, y1));
                         if outline_width > 0.0 {
-                            let (ox0, oy0, ox1, oy1) = if cfg.outline == 2 {
+                            let outline = if cfg.outline == 2 {
+                                let mid_x = x0 + (x1 - x0) * 0.5;
+                                let mid_y = y0 + (y1 - y0) * 0.5;
                                 match (vertical, negative) {
-                                    (false, false) => {
-                                        let mid = x0 + (x1 - x0) * 0.5;
-                                        (mid, y0, x1, y1)
-                                    }
-                                    (false, true) => {
-                                        let mid = x0 + (x1 - x0) * 0.5;
-                                        (x0, y0, mid, y1)
-                                    }
-                                    (true, false) => {
-                                        let mid = y0 + (y1 - y0) * 0.5;
-                                        (x0, mid, x1, y1)
-                                    }
-                                    (true, true) => {
-                                        let mid = y0 + (y1 - y0) * 0.5;
-                                        (x0, y0, x1, mid)
-                                    }
+                                    (false, false) => rect(
+                                        mid_x,
+                                        y0 - outline_width,
+                                        far + outline_width,
+                                        y1 + outline_width,
+                                    ),
+                                    (false, true) => rect(
+                                        -far - outline_width,
+                                        y0 - outline_width,
+                                        mid_x,
+                                        y1 + outline_width,
+                                    ),
+                                    (true, false) => rect(
+                                        x0 - outline_width,
+                                        mid_y,
+                                        x1 + outline_width,
+                                        far + outline_width,
+                                    ),
+                                    (true, true) => rect(
+                                        x0 - outline_width,
+                                        -far - outline_width,
+                                        x1 + outline_width,
+                                        mid_y,
+                                    ),
                                 }
                             } else {
-                                (x0, y0, x1, y1)
+                                expand_rect(x0, y0, x1, y1, outline_width)
                             };
-                            outlines.push(expand_rect(ox0, oy0, ox1, oy1, outline_width));
+                            outlines.push(outline);
                         }
                     };
 
@@ -263,16 +307,27 @@ pub fn build_scene(cfg: &Config, screen_height: f32, zoom: f32) -> Scene {
         let d = thickness.max(1.0);
         let half_dot = d * 0.5;
         if outline_width > 0.0 {
-            scene.push_fill(
+            let outline = if cfg.outline == 2 {
+                vec![
+                    rect(
+                        -half_dot - outline_width,
+                        -half_dot - outline_width,
+                        half_dot + outline_width,
+                        -half_dot,
+                    ),
+                    rect(-half_dot - outline_width, -half_dot, -half_dot, 0.0),
+                    rect(half_dot, -half_dot, half_dot + outline_width, 0.0),
+                ]
+            } else {
                 vec![expand_rect(
                     -half_dot,
                     -half_dot,
                     half_dot,
                     half_dot,
                     outline_width,
-                )],
-                cfg.outline_color,
-            );
+                )]
+            };
+            scene.push_fill(outline, cfg.outline_color);
         }
         scene.push_fill(
             vec![rect(-half_dot, -half_dot, half_dot, half_dot)],
@@ -376,5 +431,206 @@ mod tests {
         let cfg = Config::default();
         let scene = build_scene(&cfg, 1080.0, f32::NAN);
         assert!(scene.extent.is_finite());
+    }
+
+    #[test]
+    fn length_keeps_inner_end_fixed() {
+        let short = Config {
+            style: 4,
+            outline: 0,
+            gap: 3,
+            length: 5,
+            center_dot: false,
+            ..Config::default()
+        };
+        let long = Config {
+            length: 10,
+            ..short.clone()
+        };
+        let short_scene = build_scene(&short, 1080.0, 1.0);
+        let long_scene = build_scene(&long, 1080.0, 1.0);
+        let Shape::Fill {
+            polygons: short_polys,
+            ..
+        } = &short_scene.shapes[0]
+        else {
+            panic!("expected fill");
+        };
+        let Shape::Fill {
+            polygons: long_polys,
+            ..
+        } = &long_scene.shapes[0]
+        else {
+            panic!("expected fill");
+        };
+
+        assert_eq!(short_polys[0][0].x, 3.0);
+        assert_eq!(long_polys[0][0].x, 3.0);
+        assert_eq!(short_polys[0][1].x, 8.0);
+        assert_eq!(long_polys[0][1].x, 13.0);
+    }
+
+    #[test]
+    fn diagonal_length_keeps_inner_end_fixed() {
+        let short = Config {
+            style: 7,
+            outline: 0,
+            gap: 3,
+            length: 5,
+            center_dot: false,
+            ..Config::default()
+        };
+        let long = Config {
+            length: 10,
+            ..short.clone()
+        };
+        let short_scene = build_scene(&short, 1080.0, 1.0);
+        let long_scene = build_scene(&long, 1080.0, 1.0);
+        let Shape::Fill {
+            polygons: short_polys,
+            ..
+        } = &short_scene.shapes[0]
+        else {
+            panic!("expected fill");
+        };
+        let Shape::Fill {
+            polygons: long_polys,
+            ..
+        } = &long_scene.shapes[0]
+        else {
+            panic!("expected fill");
+        };
+
+        assert_eq!(short_polys[0][0], long_polys[0][0]);
+        assert_ne!(short_polys[0][1], long_polys[0][1]);
+    }
+
+    #[test]
+    fn zero_length_removes_all_arm_styles() {
+        for style in [0, 1, 2, 3, 4, 5, 7, 8, 9] {
+            let cfg = Config {
+                style,
+                length: 0,
+                center_dot: false,
+                ..Config::default()
+            };
+            let scene = build_scene(&cfg, 1080.0, 1.0);
+            assert!(scene.shapes.is_empty(), "style {style}");
+        }
+    }
+
+    #[test]
+    fn negative_gap_is_treated_as_zero() {
+        let at_zero = Config {
+            style: 4,
+            outline: 0,
+            gap: 0,
+            length: 6,
+            center_dot: false,
+            ..Config::default()
+        };
+        let negative = Config {
+            gap: -50,
+            ..at_zero.clone()
+        };
+        let zero_scene = build_scene(&at_zero, 1080.0, 1.0);
+        let negative_scene = build_scene(&negative, 1080.0, 1.0);
+        assert_eq!(zero_scene, negative_scene);
+
+        let Shape::Fill { polygons, .. } = &negative_scene.shapes[0] else {
+            panic!("expected fill");
+        };
+        assert_eq!(polygons[0][0].x, 0.0);
+        assert_eq!(polygons[0][1].x, 6.0);
+        assert!(polygons
+            .iter()
+            .flatten()
+            .all(|p| p.x.is_finite() && p.y.is_finite()));
+    }
+
+    #[test]
+    fn half_outline_uses_outer_half_without_inner_cap() {
+        let full = Config {
+            style: 4,
+            outline: 1,
+            gap: 3,
+            length: 8,
+            center_dot: false,
+            ..Config::default()
+        };
+        let half = Config {
+            outline: 2,
+            ..full.clone()
+        };
+        let full_scene = build_scene(&full, 1080.0, 1.0);
+        let half_scene = build_scene(&half, 1080.0, 1.0);
+        let Shape::Fill {
+            polygons: full_outline,
+            ..
+        } = &full_scene.shapes[0]
+        else {
+            panic!("expected outline fill");
+        };
+        let Shape::Fill {
+            polygons: half_outline,
+            ..
+        } = &half_scene.shapes[0]
+        else {
+            panic!("expected outline fill");
+        };
+
+        assert_eq!(full_outline[0][0].x, 2.0);
+        assert_eq!(half_outline[0][0].x, 7.0);
+
+        let vertical_positive = &half_outline[2];
+        assert_eq!(vertical_positive[0].y, 7.0);
+        assert_eq!(vertical_positive[3].y, 12.0);
+    }
+
+    #[test]
+    fn outline_modes_are_visually_distinct() {
+        for style in 0..=9 {
+            let full = Config {
+                style,
+                outline: 1,
+                gap: 3,
+                length: 8,
+                ..Config::default()
+            };
+            let half = Config {
+                outline: 2,
+                ..full.clone()
+            };
+            let full_scene = build_scene(&full, 1080.0, 1.0);
+            let half_scene = build_scene(&half, 1080.0, 1.0);
+            assert_ne!(full_scene.shapes, half_scene.shapes, "style {style}");
+        }
+    }
+
+    #[test]
+    fn gap_grows_smoothly_from_zero() {
+        let base = Config {
+            style: 4,
+            outline: 0,
+            gap: 0,
+            length: 6,
+            center_dot: false,
+            ..Config::default()
+        };
+        let mut previous = 0.0;
+        for gap in 0..=8 {
+            let cfg = Config {
+                gap,
+                ..base.clone()
+            };
+            let scene = build_scene(&cfg, 1080.0, 1.0);
+            let Shape::Fill { polygons, .. } = &scene.shapes[0] else {
+                panic!("expected fill");
+            };
+            let inner = polygons[0][0].x;
+            assert_eq!(inner, gap as f32);
+            assert!(inner >= previous);
+            previous = inner;
+        }
     }
 }
