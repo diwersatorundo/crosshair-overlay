@@ -1,6 +1,7 @@
 use crate::logging;
+use crate::processes;
 use crate::shared::Shared;
-use crosshair_core::config::{Config, Rgba};
+use crosshair_core::config::{Config, Rgba, TargetMode};
 use crosshair_core::geometry::{build_scene, Point, Scene, Shape};
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -44,9 +45,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     KillTimer, PostQuitMessage, RegisterClassW, SetTimer, SetWindowPos, ShowWindow,
     TranslateMessage, UpdateLayeredWindow, CW_USEDEFAULT, HTTRANSPARENT, HWND_TOPMOST, MSG,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_HOTKEY, WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_DISPLAYCHANGE, WM_ERASEBKGND,
+    WM_HOTKEY, WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -140,7 +141,7 @@ unsafe fn run_overlay_inner(shared: &Arc<Shared>) -> Result<(), String> {
         hwnd,
         shared.clone(),
         factory,
-        snapshot.config,
+        (*snapshot.config).clone(),
         snapshot.version,
     )?;
 
@@ -221,6 +222,8 @@ unsafe fn run_overlay_inner(shared: &Arc<Shared>) -> Result<(), String> {
     }
 }
 
+const MAX_OVERLAY_SIZE: i32 = 1024;
+
 struct OverlayState {
     hwnd: HWND,
     shared: Arc<Shared>,
@@ -235,6 +238,8 @@ struct OverlayState {
     last_center: (i32, i32),
     last_scale_height: i32,
     last_size: i32,
+    scene: Scene,
+    foreground: ForegroundCache,
     fatal_error: Option<String>,
 }
 
@@ -260,6 +265,8 @@ impl OverlayState {
             last_center: (i32::MIN, i32::MIN),
             last_scale_height: -1,
             last_size: 0,
+            scene: Scene::default(),
+            foreground: ForegroundCache::default(),
             fatal_error: None,
         })
     }
@@ -268,7 +275,7 @@ impl OverlayState {
         let snapshot = self.shared.snapshot();
         if snapshot.version != self.version {
             self.version = snapshot.version;
-            self.config = snapshot.config;
+            self.config = (*snapshot.config).clone();
             self.dirty = true;
         }
 
@@ -277,20 +284,26 @@ impl OverlayState {
             return Ok(());
         }
 
-        let Some(target) = (unsafe { foreground_target(&self.config) }) else {
+        let Some(target) = (unsafe { self.foreground.target(&self.config) }) else {
             self.hide();
             return Ok(());
         };
 
-        let scene = build_scene(&self.config, target.client_height as f32, 1.0);
-        let half = (scene.extent + 6.0).ceil().max(32.0);
-        let size = ((half * 2.0) as i32)
-            .clamp(64, target.monitor_width.min(target.monitor_height).max(64));
+        let scale_changed = self.last_scale_height != target.client_height;
+        if self.dirty || scale_changed {
+            self.scene = build_scene(&self.config, target.client_height as f32, 1.0);
+        }
+
+        let half = (self.scene.extent + 6.0).ceil().max(32.0);
+        let max_size = target
+            .monitor_width
+            .min(target.monitor_height)
+            .clamp(64, MAX_OVERLAY_SIZE);
+        let size = ((half * 2.0) as i32).clamp(64, max_size);
         let center = target.center;
         let left = center.0 - size / 2;
         let top = center.1 - size / 2;
 
-        let scale_changed = self.last_scale_height != target.client_height;
         let size_changed = self.last_size != size;
         if self.renderer.is_none() || size_changed {
             self.renderer = Some(Renderer::new(&self.factory, size)?);
@@ -302,7 +315,7 @@ impl OverlayState {
                 .renderer
                 .as_ref()
                 .ok_or_else(|| "Renderer is not initialized".to_string())?;
-            unsafe { renderer.render(&self.factory, &scene, size)? };
+            unsafe { renderer.render(&self.factory, &self.scene, size)? };
             self.content_ready = true;
             self.dirty = false;
             self.last_scale_height = target.client_height;
@@ -314,40 +327,26 @@ impl OverlayState {
                 }
                 self.visible = true;
             }
-        } else {
-            let moved = self.last_center != center || size_changed;
-            if moved {
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        Some(HWND_TOPMOST),
-                        left,
-                        top,
-                        size,
-                        size,
-                        SWP_NOACTIVATE,
-                    );
-                }
-            } else {
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        Some(HWND_TOPMOST),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE,
-                    );
-                }
+        } else if self.last_center != center {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    left,
+                    top,
+                    size,
+                    size,
+                    SWP_NOACTIVATE,
+                );
             }
-            if !self.visible {
-                self.update_layered(left, top, size)?;
-                unsafe {
-                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                }
-                self.visible = true;
+        }
+
+        if !self.visible {
+            self.update_layered(left, top, size)?;
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
+            self.visible = true;
         }
 
         self.last_center = center;
@@ -462,6 +461,11 @@ impl Renderer {
                     return Err(format!("CreateDIBSection: {err}"));
                 }
             };
+            if bits.is_null() {
+                let _ = DeleteObject(bitmap.into());
+                let _ = DeleteDC(mem_dc);
+                return Err("CreateDIBSection returned a null buffer".to_string());
+            }
             let old_bitmap = SelectObject(mem_dc, bitmap.into());
 
             let props = D2D1_RENDER_TARGET_PROPERTIES {
@@ -633,65 +637,97 @@ struct ForegroundTarget {
     monitor_height: i32,
 }
 
-unsafe fn foreground_target(config: &Config) -> Option<ForegroundTarget> {
-    let foreground = GetForegroundWindow();
-    if foreground.0.is_null() {
-        return None;
-    }
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(foreground, Some(&mut pid));
-    if pid == 0 || pid == GetCurrentProcessId() {
-        return None;
-    }
-    if !IsWindowVisible(foreground).as_bool() || IsIconic(foreground).as_bool() {
-        return None;
-    }
-    let class = window_class_name(foreground);
-    if is_desktop_or_shell(&class) {
-        return None;
-    }
+#[derive(Default)]
+struct ForegroundCache {
+    hwnd: Option<HWND>,
+    pid: u32,
+    process_name: Option<String>,
+    process_loaded: bool,
+    shell: bool,
+}
 
-    let mut client = RECT::default();
-    if GetClientRect(foreground, &mut client).is_err() {
-        return None;
-    }
-    let width = client.right - client.left;
-    let height = client.bottom - client.top;
-    if width < 64 || height < 64 {
-        return None;
-    }
-    let mut origin = POINT { x: 0, y: 0 };
-    if !ClientToScreen(foreground, &mut origin).as_bool() {
-        return None;
-    }
-    let center = (
-        origin.x + width / 2 + config.offset_x,
-        origin.y + height / 2 + config.offset_y,
-    );
+impl ForegroundCache {
+    unsafe fn target(&mut self, config: &Config) -> Option<ForegroundTarget> {
+        let foreground = GetForegroundWindow();
+        if foreground.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(foreground, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return None;
+        }
+        if !IsWindowVisible(foreground).as_bool() || IsIconic(foreground).as_bool() {
+            return None;
+        }
 
-    let monitor = MonitorFromPoint(
-        POINT {
-            x: center.0,
-            y: center.1,
-        },
-        MONITOR_DEFAULTTONEAREST,
-    );
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-        return None;
-    }
-    let monitor_width = info.rcMonitor.right - info.rcMonitor.left;
-    let monitor_height = info.rcMonitor.bottom - info.rcMonitor.top;
+        if self.hwnd != Some(foreground) || self.pid != pid {
+            if self.hwnd != Some(foreground) {
+                self.shell = is_desktop_or_shell(&window_class_name(foreground));
+            }
+            self.hwnd = Some(foreground);
+            self.pid = pid;
+            self.process_name = None;
+            self.process_loaded = false;
+        }
+        if self.shell {
+            return None;
+        }
+        if config.target_mode != TargetMode::AllWindows && !self.process_loaded {
+            self.process_name = processes::process_name(pid);
+            self.process_loaded = true;
+        }
+        if config.target_mode != TargetMode::AllWindows
+            && !self
+                .process_name
+                .as_deref()
+                .is_some_and(|name| config.allows_process(name))
+        {
+            return None;
+        }
 
-    Some(ForegroundTarget {
-        center,
-        client_height: height,
-        monitor_width,
-        monitor_height,
-    })
+        let mut client = RECT::default();
+        if GetClientRect(foreground, &mut client).is_err() {
+            return None;
+        }
+        let width = client.right - client.left;
+        let height = client.bottom - client.top;
+        if width < 64 || height < 64 {
+            return None;
+        }
+        let mut origin = POINT { x: 0, y: 0 };
+        if !ClientToScreen(foreground, &mut origin).as_bool() {
+            return None;
+        }
+        let center = (
+            origin.x + width / 2 + config.offset_x,
+            origin.y + height / 2 + config.offset_y,
+        );
+
+        let monitor = MonitorFromPoint(
+            POINT {
+                x: center.0,
+                y: center.1,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let monitor_width = info.rcMonitor.right - info.rcMonitor.left;
+        let monitor_height = info.rcMonitor.bottom - info.rcMonitor.top;
+
+        Some(ForegroundTarget {
+            center,
+            client_height: height,
+            monitor_width,
+            monitor_height,
+        })
+    }
 }
 
 fn window_class_name(hwnd: HWND) -> String {

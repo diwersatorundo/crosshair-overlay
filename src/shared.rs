@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    pub config: Config,
+    pub config: Arc<Config>,
     pub version: u64,
     pub overlay_running: bool,
     pub overlay_error: Option<String>,
@@ -13,7 +13,7 @@ pub struct Snapshot {
 
 #[derive(Debug)]
 struct Inner {
-    config: Config,
+    config: Arc<Config>,
     version: u64,
     overlay_running: bool,
     overlay_error: Option<String>,
@@ -29,7 +29,7 @@ impl Shared {
     pub fn new(config: Config) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(Inner {
-                config,
+                config: Arc::new(config),
                 version: 1,
                 overlay_running: false,
                 overlay_error: None,
@@ -59,16 +59,18 @@ impl Shared {
     pub fn set_config(&self, config: Config) -> u64 {
         let config = config.sanitized();
         let mut inner = self.lock();
-        inner.config = config;
+        inner.config = Arc::new(config);
         inner.version = inner.version.wrapping_add(1).max(1);
         inner.version
     }
 
     pub fn toggle_enabled(&self) -> (Config, u64) {
         let mut inner = self.lock();
-        inner.config.enabled = !inner.config.enabled;
+        let mut config = (*inner.config).clone();
+        config.enabled = !config.enabled;
+        inner.config = Arc::new(config.clone());
         inner.version = inner.version.wrapping_add(1).max(1);
-        (inner.config.clone(), inner.version)
+        (config, inner.version)
     }
 
     pub fn set_overlay_running(&self, running: bool) {

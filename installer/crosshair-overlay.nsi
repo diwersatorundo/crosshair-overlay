@@ -54,10 +54,10 @@ VIAddVersionKey /LANG=1049 "LegalCopyright" "MIT License"
 !define MUI_ABORTWARNING
 !define MUI_ICON "${ICON_FILE}"
 !define MUI_UNICON "${ICON_FILE}"
-!define MUI_WELCOMEPAGE_TITLE "Установка Crosshair Overlay"
-!define MUI_WELCOMEPAGE_TEXT "Внешний статичный прицел для Windows.\r\n\r\nИгра должна работать в оконном или безрамочном режиме. Эксклюзивный полноэкранный режим не поддерживается.\r\n\r\nНажмите «Далее», чтобы продолжить."
+!define MUI_WELCOMEPAGE_TITLE "$(INSTALLER_WELCOME_TITLE)"
+!define MUI_WELCOMEPAGE_TEXT "$(INSTALLER_WELCOME_TEXT)"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE_NAME}"
-!define MUI_FINISHPAGE_RUN_TEXT "Запустить ${APP_NAME}"
+!define MUI_FINISHPAGE_RUN_TEXT "$(INSTALLER_FINISH_RUN)"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${LICENSE_FILE}"
@@ -71,6 +71,9 @@ VIAddVersionKey /LANG=1049 "LegalCopyright" "MIT License"
 
 !insertmacro MUI_LANGUAGE "Russian"
 
+LangString INSTALLER_WELCOME_TITLE ${LANG_RUSSIAN} "Установка Crosshair Overlay"
+LangString INSTALLER_WELCOME_TEXT ${LANG_RUSSIAN} "Внешний статичный прицел для Windows.$\r$\n$\r$\nИгра должна работать в оконном или безрамочном режиме. Эксклюзивный полноэкранный режим не поддерживается.$\r$\n$\r$\nНажмите «Далее», чтобы продолжить."
+LangString INSTALLER_FINISH_RUN ${LANG_RUSSIAN} "Запустить Crosshair Overlay"
 LangString DESC_APP ${LANG_RUSSIAN} "Приложение, ярлык в меню «Пуск» и деинсталлятор."
 LangString DESC_DESKTOP ${LANG_RUSSIAN} "Дополнительный ярлык на рабочем столе."
 LangString DESC_AUTOSTART ${LANG_RUSSIAN} "Запускать приложение при входе в Windows. Настройку можно изменить в приложении."

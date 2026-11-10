@@ -47,6 +47,7 @@ if ! command -v "$MAKENSIS" >/dev/null 2>&1; then
 fi
 
 "$MAKENSIS" -V3 \
+    -INPUTCHARSET UTF8 \
     "-DAPP_VERSION=$VERSION" \
     "-DAPP_EXE=$EXE" \
     "-DICON_FILE=$ROOT/assets/icon.ico" \

@@ -17,6 +17,7 @@ fn main() {
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    #[cfg(not(windows))]
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let version_value = version_value(&version);

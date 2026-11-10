@@ -1,7 +1,8 @@
 use crate::autostart;
 use crate::logging;
+use crate::processes;
 use crate::shared::{Shared, Snapshot};
-use crosshair_core::config::{self, Config, Rgba};
+use crosshair_core::config::{self, Config, Rgba, TargetMode};
 use crosshair_core::geometry::{build_scene, Shape as CrosshairShape};
 use crosshair_core::sharecode;
 use eframe::egui::{
@@ -59,6 +60,7 @@ const STYLE_DESCRIPTIONS: [&str; 10] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Settings,
+    Targets,
     About,
 }
 
@@ -66,6 +68,7 @@ impl Tab {
     fn title(self) -> &'static str {
         match self {
             Tab::Settings => "Настройки",
+            Tab::Targets => "Окна и процессы",
             Tab::About => "О программе",
         }
     }
@@ -73,6 +76,7 @@ impl Tab {
     fn subtitle(self) -> Option<&'static str> {
         match self {
             Tab::Settings => None,
+            Tab::Targets => Some("Где показывать прицел"),
             Tab::About => Some("Версия, ограничения и файлы"),
         }
     }
@@ -108,6 +112,9 @@ pub struct CrosshairApp {
     tray: Option<TrayIcon>,
     quitting: bool,
     chrome_applied: bool,
+    process_input: String,
+    running_processes: Vec<String>,
+    processes_loaded: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -226,6 +233,9 @@ impl CrosshairApp {
             tray,
             quitting: false,
             chrome_applied: false,
+            process_input: String::new(),
+            running_processes: Vec::new(),
+            processes_loaded: false,
         }
     }
 
@@ -277,7 +287,7 @@ impl CrosshairApp {
                 self.cfg.enabled = snapshot.config.enabled;
                 self.seen_version = self.shared.set_config(self.cfg.clone());
             } else {
-                self.cfg = snapshot.config.clone();
+                self.cfg = (*snapshot.config).clone();
                 self.seen_version = snapshot.version;
             }
         }
@@ -332,7 +342,7 @@ impl CrosshairApp {
         );
         ui.add_space(24.0);
 
-        for tab in [Tab::Settings, Tab::About] {
+        for tab in [Tab::Settings, Tab::Targets, Tab::About] {
             if nav_item(ui, self.tab == tab, tab.title()).clicked() {
                 self.tab = tab;
             }
@@ -404,11 +414,7 @@ impl CrosshairApp {
             );
         }
         if let Some(error) = &snapshot.overlay_error {
-            plain_notice(
-                ui,
-                format!("Ошибка оверлея: {error}. Поток повторит запуск автоматически."),
-                true,
-            );
+            plain_notice(ui, format!("Ошибка оверлея: {error}"), true);
         }
         if self
             .notice
@@ -428,7 +434,7 @@ impl CrosshairApp {
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "Превью в масштабе ×2; в игре размер зависит от высоты активного окна.",
+                        "Превью приближено; в игре размер зависит от настроек масштабирования.",
                     )
                     .size(11.0)
                     .color(DIM),
@@ -445,6 +451,7 @@ impl CrosshairApp {
                 ui.set_width(ui.available_width());
                 match self.tab {
                     Tab::Settings => self.settings_page(ui, ctx),
+                    Tab::Targets => self.targets_page(ui),
                     Tab::About => self.about_page(ui),
                 }
                 ui.add_space(16.0);
@@ -515,6 +522,189 @@ impl CrosshairApp {
             Stroke::new(1.0, BORDER),
             StrokeKind::Inside,
         );
+    }
+
+    fn targets_page(&mut self, ui: &mut Ui) {
+        if !self.processes_loaded {
+            self.refresh_processes();
+        }
+        section_heading(ui, "ОБЛАСТЬ ОТОБРАЖЕНИЯ");
+        field_label(
+            ui,
+            "Режим",
+            Some("Правило применяется ко всем окнам выбранного процесса."),
+        );
+        ComboBox::from_id_salt("target_mode")
+            .width(ui.available_width())
+            .selected_text(match self.cfg.target_mode {
+                TargetMode::AllWindows => "Все окна",
+                TargetMode::AllowList => "Только выбранные процессы",
+                TargetMode::BlockList => "Все, кроме выбранных",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut self.cfg.target_mode,
+                    TargetMode::AllWindows,
+                    "Все окна",
+                );
+                ui.selectable_value(
+                    &mut self.cfg.target_mode,
+                    TargetMode::AllowList,
+                    "Только выбранные процессы",
+                );
+                ui.selectable_value(
+                    &mut self.cfg.target_mode,
+                    TargetMode::BlockList,
+                    "Все, кроме выбранных",
+                );
+            });
+        ui.add_space(6.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(match self.cfg.target_mode {
+                    TargetMode::AllWindows => {
+                        "Прицел показывается поверх любого подходящего активного окна. Список сохраняется на будущее."
+                    }
+                    TargetMode::AllowList => {
+                        "Показывать только в окнах процессов из списка. Пустой список скрывает прицел везде."
+                    }
+                    TargetMode::BlockList => {
+                        "Скрывать в окнах процессов из списка. Пустой список показывает прицел везде."
+                    }
+                })
+                .size(11.5)
+                .color(DIM),
+            )
+            .wrap(),
+        );
+
+        if self.cfg.target_mode == TargetMode::AllWindows {
+            return;
+        }
+
+        section_divider(ui);
+        section_heading(ui, "ВЫБРАННЫЕ ПРОЦЕССЫ");
+        field_label(
+            ui,
+            "Добавить по имени",
+            Some("Например: cs2.exe или notepad.exe"),
+        );
+        let response = ui.add(
+            TextEdit::singleline(&mut self.process_input)
+                .hint_text("process.exe")
+                .desired_width(f32::INFINITY),
+        );
+        let enter = response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        ui.add_space(6.0);
+        if primary_button(ui, "Добавить процесс").clicked() || enter {
+            self.add_process_input();
+        }
+        ui.add_space(8.0);
+
+        if self.cfg.processes.is_empty() {
+            ui.label(RichText::new("Список пока пуст.").size(12.0).color(DIM));
+        } else {
+            let mut remove = None;
+            ScrollArea::vertical()
+                .id_salt("selected_processes")
+                .max_height(150.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (index, name) in self.cfg.processes.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(name).size(12.0).color(TEXT));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button("Удалить").clicked() {
+                                    remove = Some(index);
+                                }
+                            });
+                        });
+                        ui.add_space(2.0);
+                    }
+                });
+            if let Some(index) = remove {
+                self.cfg.processes.remove(index);
+            }
+        }
+
+        section_divider(ui);
+        ui.horizontal(|ui| {
+            section_heading(ui, "ЗАПУЩЕННЫЕ ПРОЦЕССЫ");
+            if secondary_button(ui, "Обновить").clicked() {
+                self.refresh_processes();
+            }
+        });
+        ui.label(
+            RichText::new("Нажмите «Добавить», чтобы включить процесс в список выше.")
+                .size(11.0)
+                .color(DIM),
+        );
+        ui.add_space(6.0);
+        let mut add = None;
+        ScrollArea::vertical()
+            .id_salt("running_processes")
+            .max_height(240.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for name in &self.running_processes {
+                    let selected = self
+                        .cfg
+                        .processes
+                        .iter()
+                        .any(|selected| selected.eq_ignore_ascii_case(name));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(name).size(12.0).color(MUTED));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !selected,
+                                    Button::new(if selected {
+                                        "Добавлен"
+                                    } else {
+                                        "Добавить"
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                add = Some(name.clone());
+                            }
+                        });
+                    });
+                    ui.add_space(2.0);
+                }
+            });
+        if let Some(name) = add {
+            self.cfg.processes.push(name);
+        }
+    }
+
+    fn refresh_processes(&mut self) {
+        self.processes_loaded = true;
+        match processes::running_process_names() {
+            Ok(names) => self.running_processes = names,
+            Err(error) => self.set_notice(error, true, Duration::from_secs(7)),
+        }
+    }
+
+    fn add_process_input(&mut self) {
+        let name = self.process_input.trim().to_string();
+        if name.is_empty() {
+            self.set_notice(
+                "Введите имя процесса, например cs2.exe.",
+                true,
+                Duration::from_secs(4),
+            );
+            return;
+        }
+        if !self
+            .cfg
+            .processes
+            .iter()
+            .any(|selected| selected.eq_ignore_ascii_case(&name))
+        {
+            self.cfg.processes.push(name);
+        }
+        self.process_input.clear();
     }
 
     fn settings_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -882,6 +1072,8 @@ impl CrosshairApp {
                     self.cfg.offset_x,
                     self.cfg.offset_y,
                     self.cfg.scale_with_screen,
+                    self.cfg.target_mode,
+                    self.cfg.processes.clone(),
                 );
                 let format = decoded.format;
                 let mut imported = decoded.config;
@@ -889,6 +1081,8 @@ impl CrosshairApp {
                 imported.offset_x = behavior.1;
                 imported.offset_y = behavior.2;
                 imported.scale_with_screen = behavior.3;
+                imported.target_mode = behavior.4;
+                imported.processes = behavior.5;
                 self.cfg = imported.sanitized();
                 self.import_text.clear();
                 self.set_notice(
@@ -936,6 +1130,8 @@ impl CrosshairApp {
         section_heading(ui, "ИСПОЛЬЗОВАНИЕ");
         for text in [
             "Запустите игру в оконном или безрамочном режиме.",
+            "Во вкладке «Окна и процессы» выберите, где показывать или скрывать прицел.",
+            "Правила процессов и настройки прицела сохраняются автоматически.",
             "Сверните настройки или переключитесь в игру.",
             "Ctrl+Alt+X включает и выключает прицел.",
             "Закрытие окна сворачивает приложение в трей.",

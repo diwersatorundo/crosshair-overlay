@@ -9,6 +9,8 @@ mod logging;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
+mod processes;
+#[cfg(windows)]
 mod shared;
 
 #[cfg(windows)]

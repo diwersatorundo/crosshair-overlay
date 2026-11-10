@@ -174,6 +174,7 @@ fn decode_cs2(code: &str) -> Result<Decoded, ShareError> {
         split_size_ratio: ((bits >> 21) & 0x7f).min(100) as f32 / 100.0,
         scope_dot_scale: ((bytes[22] as f32 + 10.0) / 100.0).min(2.0),
         scope_dot_color_match: (bits >> 28) & 1 == 1,
+        ..Config::default()
     }
     .sanitized();
 

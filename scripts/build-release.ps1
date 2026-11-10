@@ -68,6 +68,8 @@ if (-not $makensis) {
 }
 
 & $makensis `
+    "-INPUTCHARSET" `
+    "UTF8" `
     "/DAPP_VERSION=$version" `
     "/DAPP_EXE=$exe" `
     "/DICON_FILE=$icon" `

@@ -28,6 +28,15 @@ impl Default for Rgba {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetMode {
+    #[default]
+    AllWindows,
+    AllowList,
+    BlockList,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -53,6 +62,8 @@ pub struct Config {
     pub split_size_ratio: f32,
     pub scope_dot_scale: f32,
     pub scope_dot_color_match: bool,
+    pub target_mode: TargetMode,
+    pub processes: Vec<String>,
 }
 
 impl Default for Config {
@@ -80,6 +91,8 @@ impl Default for Config {
             split_size_ratio: 0.0,
             scope_dot_scale: 1.0,
             scope_dot_color_match: false,
+            target_mode: TargetMode::AllWindows,
+            processes: Vec::new(),
         }
     }
 }
@@ -103,7 +116,42 @@ impl Config {
             self.scope_dot_scale = 1.0;
         }
         self.scope_dot_scale = self.scope_dot_scale.clamp(0.1, 2.0);
+        let mut seen = std::collections::HashSet::new();
+        self.processes = self
+            .processes
+            .into_iter()
+            .filter_map(|name| normalized_process_name(&name))
+            .filter(|name| seen.insert(name.to_lowercase()))
+            .take(64)
+            .collect();
         self
+    }
+
+    pub fn allows_process(&self, process_name: &str) -> bool {
+        let selected = self
+            .processes
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(process_name));
+        match self.target_mode {
+            TargetMode::AllWindows => true,
+            TargetMode::AllowList => selected,
+            TargetMode::BlockList => !selected,
+        }
+    }
+}
+
+fn normalized_process_name(value: &str) -> Option<String> {
+    let name = value
+        .trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .trim_matches('\0')
+        .trim();
+    if name.is_empty() || name.chars().count() > 260 || name.chars().any(char::is_control) {
+        None
+    } else {
+        Some(name.to_string())
     }
 }
 
@@ -195,5 +243,39 @@ mod tests {
         assert_eq!(cfg.gap, 4);
         assert_eq!(cfg.style, Config::default().style);
         assert_eq!(cfg.color, Config::default().color);
+        assert_eq!(cfg.target_mode, TargetMode::AllWindows);
+        assert!(cfg.processes.is_empty());
+    }
+
+    #[test]
+    fn process_rules_are_case_insensitive() {
+        let allow = Config {
+            target_mode: TargetMode::AllowList,
+            processes: vec!["CS2.exe".to_string()],
+            ..Config::default()
+        };
+        assert!(allow.allows_process("cs2.EXE"));
+        assert!(!allow.allows_process("hl2.exe"));
+
+        let block = Config {
+            target_mode: TargetMode::BlockList,
+            ..allow
+        };
+        assert!(!block.allows_process("cs2.exe"));
+        assert!(block.allows_process("hl2.exe"));
+    }
+
+    #[test]
+    fn sanitize_normalizes_and_deduplicates_processes() {
+        let cfg = Config {
+            processes: vec![
+                " C:\\games\\CS2.exe ".to_string(),
+                "cs2.exe".to_string(),
+                String::new(),
+            ],
+            ..Config::default()
+        }
+        .sanitized();
+        assert_eq!(cfg.processes, vec!["CS2.exe"]);
     }
 }
